@@ -1,0 +1,135 @@
+# ========================================
+# FDL2026 全局配置
+# ========================================
+
+project:
+  name: "FDL2026-StockForecaster"
+  seed: 42
+  device: "cuda"
+
+# ---- 数据路径 ----
+paths:
+  # 本地路径（Windows）
+  local_data: "d:/USTC/2026Spring/深度学习基础/实验作业/大作业/A股数据"
+  # 服务器路径（Linux）
+  server_data: "/NAS/yesh/FDL/data"
+  # 缓存
+  cache_dir: "data/cache"
+  # 模型权重
+  checkpoint_dir: "checkpoints"
+  # 日志
+  log_dir: "logs"
+  # 结果
+  result_dir: "results"
+
+# ---- 数据配置 ----
+data:
+  window_size: 20           # 滑动窗口长度（交易日）
+  label_horizon: 1          # 预测未来 N 日收益率
+  min_list_days: 60         # 最少上市天数
+  raw_dir: "d:/USTC/2026Spring/深度学习基础/实验作业/大作业/A股数据"
+  cache_dir: "data/cache"
+  tables: ["daily", "metric", "moneyflow"]
+  basic_file: "d:/USTC/2026Spring/深度学习基础/实验作业/大作业/A股数据/basic.csv"
+  trade_calendar_file: "d:/USTC/2026Spring/深度学习基础/实验作业/大作业/A股数据/trade_cal.csv"
+  st_dir: "d:/USTC/2026Spring/深度学习基础/实验作业/大作业/A股数据/stock_st"
+
+  # 时间划分
+  train_start: "20190101"
+  train_end: "20240630"
+  valid_start: "20240701"
+  valid_end: "20250630"
+  test_start: "20250701"
+  test_end: "20260523"
+
+# ---- 特征配置 ----
+features:
+  # 技术指标参数
+  ma_windows: [5, 10, 20, 60]
+  rsi_windows: [6, 14]
+  macd_params: [12, 26, 9]
+  kdj_params: [9, 3, 3]
+  bollinger_window: 20
+  atr_window: 14
+  roc_windows: [5, 10, 20]
+  volatility_windows: [5, 10, 20]
+  
+  # 是否使用各类特征
+  use_fundamental: true     # 基本面特征
+  use_moneyflow: true       # 资金流特征
+  use_news: true            # 新闻情感特征
+  use_market_guide: true    # 市场状态门控
+
+# ---- 新闻情感配置 ----
+news:
+  model_name: "bert-base-chinese"  # 或 "yiyanghkust/finbert-tone"
+  batch_size: 64
+  max_length: 128
+  cache_file: "data/cache/news_sentiment.parquet"
+
+# ---- 模型配置 ----
+model:
+  name: "master_lite"       # master_lite / mlp / lstm / gru
+  
+  # MASTER-Lite 超参数
+  d_feat: 45                # 输入特征维度（自动计算，此处为初始估计）
+  d_model: 128              # Transformer 隐藏维度
+  nhead: 8                  # 注意力头数
+  num_layers: 2             # Transformer 编码器层数
+  d_ff: 512                 # FFN 维度
+  d_market: 10              # 市场状态向量维度
+  d_news: 64                # 新闻情感嵌入维度
+  dropout: 0.1
+  use_cross_sectional: false # 是否启用截面注意力（可选进阶）
+
+  # 基线模型超参数
+  mlp:
+    hidden_dims: [256, 128, 64]
+  
+  lstm:
+    hidden_size: 128
+    num_layers: 2
+    bidirectional: false
+  
+  gru:
+    hidden_size: 128
+    num_layers: 2
+
+# ---- 训练配置 ----
+training:
+  batch_size: 2048
+  num_workers: 4
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-5
+  num_epochs: 50
+  patience: 10              # 早停 patience
+  gradient_clip: 1.0
+  use_amp: true             # 混合精度训练
+  
+  # 学习率调度
+  scheduler: "cosine_warmup"
+  warmup_epochs: 5
+  min_lr: 1.0e-6
+  
+  # 损失函数权重
+  loss:
+    mse_weight: 0.5
+    ic_weight: 0.3
+    rank_weight: 0.2
+
+# ---- 回测配置 ----
+backtest:
+  initial_capital: 1000000  # 初始资金 100 万
+  n_stocks: 15              # 持仓股票数
+  k_turnover: 3             # 每日调仓数
+  commission: 0.0           # 手续费（简化版不考虑）
+  slippage: 0.0             # 滑点（简化版不考虑）
+  risk_free_rate: 0.03      # 无风险利率（年化）
+  
+  # 基准指数
+  benchmark: "000300.SH"    # 沪深300
+
+# ---- 推断配置 ----
+inference:
+  top_k: 15                 # 输出前 K 只推荐股票
+  output_format: "csv"      # csv / json

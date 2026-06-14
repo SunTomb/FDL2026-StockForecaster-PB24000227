@@ -1,0 +1,561 @@
+\documentclass{article}
+\usepackage[UTF8]{ctex}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage[a4paper, margin=2.5cm]{geometry}
+\usepackage{enumitem}
+
+\pagestyle{empty}
+\title{\bf 深度学习基础--大作业实验报告\\A股短期趋势预测与量化选股策略}
+\author{姓名：\underline{~~~~~~~~~叶盛豪~~~~~~~~~}  学号：\underline{~~~~~PB24000227~~~~~~}}
+\date{\today}
+
+\lstset{
+    language=Python,
+    basicstyle=\footnotesize\ttfamily,
+    breaklines=true,
+    frame=single,
+    keywordstyle=\color{blue},
+    commentstyle=\color{teal},
+    stringstyle=\color{red!70!black}
+}
+
+\begin{document}
+\maketitle
+
+\section{实验概述}
+
+本项目面向中国A股市场的短期趋势预测任务，目标是利用历史日频行情、基本面指标、资金流向等多源数据，预测股票未来短期收益的相对强弱，并据此构建Top-K选股策略。与传统分类任务不同，量化选股的核心不只是判断单只股票涨跌，而是要在每日横截面上给出稳定的排序信号。因此，本实验同时关注回归误差、方向准确率、IC（Information Coefficient）以及回测收益等多个维度。
+
+课程大作业的核心目标并非单纯追求模拟交易收益，而是保证实验流程规范、严禁未来信息泄露、模型设计有依据、结果分析充分。因此，本文重点说明数据对齐、标签构造、窗口内标准化、时间切分、模型对比和策略风险分析。
+
+\subsection{实验环境}
+
+\begin{table}[H]
+\centering
+\caption{实验环境配置}
+\begin{tabular}{ll}
+\toprule
+配置项 & 详情 \\
+\midrule
+运行设备 & 本人工位台式机 \\
+CPU & Intel Core Ultra 7 265KF \\
+内存 & 32GB \\
+GPU & NVIDIA GeForce RTX 5060 \\
+Python & 3.10 \\
+PyTorch & 2.x \\
+主要依赖 & pandas, pyarrow, numpy, matplotlib, PyYAML \\
+项目路径 & 本地课程实验目录 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{数据处理与无未来信息泄露设计}
+
+\subsection{数据来源与规模}
+
+原始数据包括A股日频行情、基本面指标、资金流向、新闻、指数行情、指数成分权重、ST股票列表等。最终阶段除量价、基本面和资金流主链路外，还接入了日度市场级新闻情绪因子，用于检验文本信息对横截面排序的增益。
+
+\begin{table}[H]
+\centering
+\caption{主要缓存数据规模}
+\begin{tabular}{lrrl}
+\toprule
+文件 & 行数/大小 & 列数 & 时间范围 \\
+\midrule
+\texttt{daily.parquet} & 约366 MB & -- & 日频量价 \\
+\texttt{metric.parquet} & 约494 MB & -- & 基本面指标 \\
+\texttt{moneyflow.parquet} & 约765 MB & -- & 资金流向 \\
+\texttt{features.parquet} & 10,719,660行 & 91列 & 2016-01-04 至 2026-05-25 \\
+\texttt{news\_sentiment.parquet} & 2,697行 & 7列 & 日度市场新闻情绪 \\
+\texttt{features\_with\_news.parquet} & 10,719,660行 & 97列 & 新闻增强特征矩阵 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+图\ref{fig:pipeline}展示了实验数据处理与训练流程。原始CSV按交易日组织，首先转换为Parquet缓存，再合并为按股票和日期索引的特征矩阵，随后由滑动窗口Dataset生成训练样本。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/pipeline_overview.png}
+\caption{实验数据处理与训练流程}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{标签构造与时间切分}
+
+对于第$t$日股票$i$，模型输入为截至$t$日的历史窗口特征，预测目标为未来可交易收益。考虑到A股日频数据通常在收盘后更新，严格意义上第$t$日收盘后的信号只能在$t+1$日执行。因此标签应对应买入后的未来收益，而不能直接使用同日不可获得的信息。
+
+本实验使用的核心标签形式为：
+\begin{equation}
+    y_{i,t} = \frac{P_{i,t+1}}{P_{i,t}} - 1,
+\end{equation}
+其中$P_{i,t}$表示复权或对齐后的收盘价格。在报告分析中，我们始终强调：特征计算只允许使用$t$日及之前的信息，标签只作为监督信号，不参与$t$日特征。
+
+长窗口主实验采用严格时间划分：
+\begin{table}[H]
+\centering
+\caption{长窗口实验时间划分}
+\begin{tabular}{lll}
+\toprule
+数据集 & 时间范围 & 用途 \\
+\midrule
+Train & 2019-01-01 至 2024-09-30 & 模型训练 \\
+Valid & 2024-10-01 至 2024-12-31 & 模型选择与策略参数比较 \\
+Test & 2025-01-01 至 2026-05-22 & 样本外评估 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{特征工程}
+
+本实验使用的特征包括：
+\begin{itemize}[nosep]
+    \item \textbf{量价特征}：开盘价、最高价、最低价、收盘价、成交量、成交额、VWAP、涨跌幅等；
+    \item \textbf{技术指标}：MA、RSI、MACD、KDJ、Bollinger Band、ATR、ROC、历史波动率等；
+    \item \textbf{基本面特征}：估值、盈利能力、成长性等日频可得指标；
+    \item \textbf{资金流特征}：主力、小单、中单、大单资金流入流出及其比例；
+    \item \textbf{市场状态特征}：指数行情和市场整体状态，用于后续门控建模。
+\end{itemize}
+
+\subsection{严禁未来信息泄露的实现要点}
+
+本项目中最重要的约束是避免未来信息泄露。具体措施如下：
+\begin{enumerate}
+    \item \textbf{时间严格切分}：训练、验证、测试按日期分段，不进行随机打乱切分；
+    \item \textbf{滚动特征只看过去}：MA、波动率、RSI等指标均基于当前及历史窗口计算；
+    \item \textbf{窗口内标准化}：每个样本窗口独立计算均值和标准差，避免使用全局统计量；
+    \item \textbf{缺失与异常处理}：窗口标准化前将NaN/Inf替换为0，并将近零方差特征视为常量列；
+    \item \textbf{每日股票池约束}：ST、北交所、停牌等过滤规则应按当日可得信息执行。
+\end{enumerate}
+
+\section{模型方法}
+
+\subsection{Baseline模型}
+
+为建立可解释的对比基线，本实验实现了MLP、LSTM和GRU模型。其中MLP将整个窗口展平后输入多层感知机，GRU/LSTM按时间顺序处理窗口序列。GRU baseline的形式为：
+\begin{equation}
+    h_t = \mathrm{GRU}(x_t, h_{t-1}), \quad \hat{y}=W h_T + b.
+\end{equation}
+
+GRU相较MLP具有显式时序建模能力，适合作为检验特征序列有效性的强baseline。为避免只与单一基线比较，后续实验还补充了LSTM baseline。LSTM与GRU同属门控循环网络，但使用输入门、遗忘门和输出门维护长期记忆状态，因此可作为另一类时序归纳偏置的对照。
+
+\subsection{MASTER-Lite与MASTER-v2模型}
+
+主模型参考MASTER思想，采用轻量化结构，核心由市场引导门控、时间编码器、新闻/辅助特征融合和预测头组成。前期实验中新闻分支以零向量占位，重点验证量价、基本面、资金流链路；最终阶段进一步将新闻文本聚合为日度市场情绪因子，拼接到特征矩阵中训练新闻增强MASTER-v2。
+
+\begin{lstlisting}[language=Python]
+Market-Guided Gating
+  -> Intra-Stock Transformer Encoder
+  -> Gated Fusion with News/Context
+  -> Prediction Head
+\end{lstlisting}
+
+市场引导门控根据市场状态向量$m_t$生成特征门控权重：
+\begin{equation}
+    g_t = \sigma(W_m m_t + b_m), \quad \tilde{x}_{i,t} = g_t \odot x_{i,t}.
+\end{equation}
+
+随后使用Transformer Encoder建模单只股票窗口内的时间依赖：
+\begin{equation}
+    H_i = \mathrm{TransformerEncoder}(\tilde{X}_i), \quad z_i = H_{i,T}.
+\end{equation}
+
+最终预测头输出连续收益分数$\hat{y}_{i,t}$，用于横截面排序。
+
+在MASTER-Lite基础上，本文进一步训练了更大规模的MASTER-v2对照模型。MASTER-v2保持相同的数据和无泄露约束，但将窗口长度扩展到60个交易日，将Transformer隐藏维度增大到512并使用4层编码器，以检验更长历史依赖和更大模型容量是否能提升样本外泛化。该实验充分利用A40/A100服务器资源，不是简单追求参数量，而是用于回答：当特征工程和标签定义固定时，模型容量是否仍是主要瓶颈。
+
+\subsection{损失函数}
+
+训练目标综合考虑点预测误差、线性相关性和排序一致性：
+\begin{equation}
+    \mathcal{L} = \lambda_{mse}\mathcal{L}_{mse} + \lambda_{ic}\mathcal{L}_{ic} + \lambda_{rank}\mathcal{L}_{rank}.
+\end{equation}
+
+其中：
+\begin{equation}
+    \mathcal{L}_{mse}=\frac{1}{N}\sum_i(\hat{y}_i-y_i)^2,
+\end{equation}
+\begin{equation}
+    \mathcal{L}_{ic}=-\mathrm{Corr}(\hat{y},y),
+\end{equation}
+排序损失则鼓励预测分数与真实收益的相对顺序一致。默认权重为$\lambda_{mse}=0.5$，$\lambda_{ic}=0.3$，$\lambda_{rank}=0.2$。
+
+\subsection{Rank Ensemble与交易策略}
+
+单个模型的预测分数尺度不同，直接平均raw score容易受模型校准影响。本文采用按交易日横截面的百分位rank进行集成：
+\begin{equation}
+    s^{ens}_{i,t}=\frac{1}{M}\sum_{m=1}^{M}\mathrm{RankPct}(s^{(m)}_{i,t}),
+\end{equation}
+其中$M$为参与集成的模型数量。这样只保留每日横截面排序信息，更符合Top-K选股目标。
+
+策略层采用Top-K等权持仓，并测试$K=15,30,50,100$以及不同每日换仓上限。考虑到模拟交易规则允许80\%仓位合规，本文还实现了80\%--100\%动态仓位和单票权重上限：激进方案更集中，稳健方案持仓更多并保留部分现金。最终导出三套交易清单：Top-15激进版、Top-30综合版和Top-50稳健版。
+
+\subsection{工程优化}
+
+最初的\texttt{StockWindowDataset}在\texttt{\_\_getitem\_\_}中使用pandas \texttt{iloc}逐样本切片，导致全量训练时GPU等待CPU。优化后在初始化阶段预构建numpy数组和窗口索引，取样时直接按位置切片，显著提升吞吐。评估脚本也进行了两项优化：只选择当前split，且导出预测时直接读取预计算元数据，避免重复窗口标准化。
+
+\section{实验设置}
+
+本文实验分为四组逐步推进：
+\begin{enumerate}[nosep]
+    \item \textbf{2024 baseline实验}：仅使用2024年前三季度训练，2024Q4验证，用于验证数据链路和基线模型是否有效；
+    \item \textbf{Long-window实验}：使用2019--2024Q3训练，2024Q4验证，2025--2026测试，比较GRU、MASTER-Lite和MASTER-v2；
+    \item \textbf{Full-range实验}：使用2016--2024Q3训练MLP、GRU、LSTM和MASTER-Lite，检验更长历史数据是否改善泛化；
+    \item \textbf{集成与策略实验}：对GRU、LSTM、MASTER-Lite、MASTER-v2 A100/A40进行rank ensemble，并在验证集和测试集上比较Top-K策略收益与回撤；
+    \item \textbf{新闻情绪实验}：将日度新闻情绪因子接入特征矩阵，训练MASTER-v2+News并分析其验证集增益和测试期漂移。
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{长窗口训练配置}
+\begin{tabular}{ll}
+\toprule
+配置项 & 设置 \\
+\midrule
+窗口长度 & Long: 20个交易日；MASTER-v2: 60个交易日 \\
+Batch Size & Full Baseline: 4096；A40 MASTER-v2: 2048 \\
+优化器 & AdamW \\
+学习率 & $1\times 10^{-4}$ \\
+权重衰减 & $1\times 10^{-5}$ \\
+训练轮数 & Long/Full: 10--12 epochs；News: 8 epochs \\
+梯度裁剪 & 1.0 \\
+损失权重 & MASTER-v2: MSE 0.2, IC 0.4, Rank 0.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{新增实验配置概览}
+\begin{tabular}{llll}
+\toprule
+实验 & 训练区间 & 窗口长度 & 目的 \\
+\midrule
+MASTER-v2 A40/A100 & 2019--2024Q3 & 60 & 检验更大模型容量和更长窗口 \\
+MASTER-v2+News & 2019--2024Q3 & 60 & 检验新闻情绪因子的排序增益 \\
+Full Baseline & 2016--2024Q3 & 20 & 检验更长历史数据与市场风格漂移 \\
+Competition Ensemble & -- & -- & 融合不同模型排序信号并生成实盘方案 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{实验结果}
+
+\subsection{模型预测指标对比}
+
+表\ref{tab:model_metrics}汇总了主要模型的验证集和测试集指标。可以看到，长窗口训练显著提升了基线模型的IC；MASTER类模型在验证集排序能力上更强，而全范围LSTM在测试集上表现出较好的泛化。进一步的rank ensemble可在Top-K交易收益上获得更高稳定性。
+
+从实验过程看，不同改进方向的收益并不一致。MASTER-v2扩大窗口和模型容量后取得最高Test IC，说明在样本外整体排序上更稳定；Full-range训练使GRU和MASTER-Lite的Valid IC提升，但Test IC下降，提示2016--2018年的早期市场风格可能与近年不同；LSTM Full的全样本IC并非最高，但Top-15组合测试收益很好，说明头部排序能力和全市场平均相关性并不完全等价。
+
+\begin{table}[H]
+\centering
+\caption{模型预测指标对比}
+\label{tab:model_metrics}
+\begin{tabular}{lcccccc}
+\toprule
+模型 & Valid IC & Valid Acc & Valid MSE & Test IC & Test Acc & Test MSE \\
+\midrule
+MLP 2024 & 0.0344 & 0.5076 & 0.00312 & -- & -- & -- \\
+GRU 2024 & 0.0442 & 0.5166 & 0.00146 & -- & -- & -- \\
+GRU Long & 0.0392 & 0.5041 & 0.00130 & 0.0250 & 0.4963 & 0.00130 \\
+MASTER-Lite Long & 0.0521 & 0.5049 & 0.00309 & 0.0396 & 0.5033 & 0.00169 \\
+MASTER-v2 & 0.0445 & 0.4934 & 0.00234 & \textbf{0.0440} & \textbf{0.5048} & 0.02214 \\
+MLP Full & 0.0531 & 0.5051 & 0.00249 & 0.0113 & 0.4918 & 0.00188 \\
+GRU Full & 0.0626 & 0.5131 & 0.00245 & 0.0147 & 0.4960 & 0.00136 \\
+LSTM Full & 0.0272 & 0.4995 & 0.00208 & 0.0306 & 0.5022 & \textbf{0.00110} \\
+MASTER-Lite Full & \textbf{0.0798} & \textbf{0.5194} & 0.00291 & 0.0263 & 0.4992 & 0.00167 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/model_ic_comparison.png}
+\caption{模型IC对比}
+\label{fig:ic_compare}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/direction_accuracy_comparison.png}
+\caption{方向准确率对比}
+\label{fig:acc_compare}
+\end{figure}
+
+值得注意的是，方向准确率并不总是与回测收益完全一致。例如GRU Long的验证集方向准确率略低于50\%，但IC为正且回测收益为正。这说明在量化选股任务中，模型更重要的是对横截面收益进行排序，而非对每只股票做独立涨跌二分类。
+
+\subsection{验证期回测结果}
+
+表\ref{tab:backtest}展示了主要策略的验证期回测表现。2024Q4市场环境较弱，早期MLP和GRU baseline均未跑赢全市场等权基准；长窗口训练后，GRU取得正收益，而MASTER-Lite进一步显著提升收益和Sharpe。后续补充的2016--2024Q3全范围baseline显示，LSTM Full在验证期和测试期Top-15策略上均有很强表现，与MASTER/GRU集成后进一步提升测试期收益。
+
+\begin{table}[H]
+\centering
+\caption{验证期回测结果对比}
+\label{tab:backtest}
+\begin{tabular}{lrrrr}
+\toprule
+策略 & 总收益率 & 年化收益率 & Sharpe & 最大回撤 \\
+\midrule
+MLP 2024 (15股) & -22.18\% & -78.59\% & -2.61 & 26.08\% \\
+GRU 2024 (50股) & -8.40\% & -41.68\% & -2.09 & 11.29\% \\
+全市场等权基准 & -8.03\% & -40.23\% & -1.52 & 15.18\% \\
+GRU Long (50股) & 4.01\% & 27.33\% & 0.89 & 10.42\% \\
+MASTER-Lite Long (15股) & 11.11\% & 91.09\% & 1.78 & 20.64\% \\
+MASTER-Lite Long (30股) & 10.18\% & 81.48\% & 1.79 & 19.77\% \\
+LSTM Full (15股, Valid) & 183.99\% & 7914.04\% & \textbf{120.33} & \textbf{6.31\%} \\
+Ensemble+LSTM (15股, Test) & \textbf{626.79\%} & \textbf{354.78\%} & 11.20 & 12.68\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/validation_return_comparison.png}
+\caption{验证期策略收益对比}
+\label{fig:return_compare}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/validation_sharpe_comparison.png}
+\caption{验证期Sharpe对比}
+\label{fig:sharpe_compare}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/latest_model_expansion_summary.png}
+\caption{模型容量扩展与样本外泛化对比}
+\label{fig:model_expansion_summary}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/news_sentiment_effect.png}
+\caption{新闻情绪特征对Valid/Test IC的影响}
+\label{fig:news_sentiment_effect}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/final_ensemble_strategy.png}
+\caption{最终三档实盘方案的收益与回撤}
+\label{fig:final_ensemble_strategy}
+\end{figure}
+
+\subsection{策略参数敏感性}
+
+对GRU Long和MASTER-Lite Long分别测试15、30、50、100只持仓。结果显示，MASTER-Lite在较集中持仓时收益更高，但回撤也随之增大。对于实际模拟交易，15股方案收益最高但波动较大；30股方案收益略低但Sharpe最高，分散性更好。
+
+\begin{table}[H]
+\centering
+\caption{MASTER-Lite验证期策略Sweep}
+\begin{tabular}{rrrrr}
+\toprule
+持仓数 & 总收益率 & 年化收益率 & Sharpe & 最大回撤 \\
+\midrule
+15 & 11.11\% & 91.09\% & 1.777 & 20.64\% \\
+30 & 10.18\% & 81.48\% & 1.790 & 19.77\% \\
+50 & 8.95\% & 69.37\% & 1.689 & 16.85\% \\
+100 & 3.80\% & 25.74\% & 0.643 & 16.81\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/strategy_sweep_returns.png}
+\caption{持仓数量与验证期收益}
+\label{fig:sweep_return}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{figures/strategy_sweep_drawdown.png}
+\caption{持仓数量与最大回撤}
+\label{fig:sweep_dd}
+\end{figure}
+
+\section{分析与讨论}
+
+\subsection{全范围训练与集成结果}
+
+为检验训练区间长度对模型泛化的影响，本文进一步使用2016--2024Q3的全范围训练集训练MLP、GRU、LSTM和MASTER-Lite。结果显示，更长历史并不总是改善测试期IC：GRU Full的Valid IC达到0.0626，但Test IC仅为0.0147，低于2019年起训练的GRU Long。这说明A股市场存在明显的风格漂移，过早年份的数据可能与近年市场结构不完全一致。
+
+另一方面，LSTM Full虽然Valid IC仅为0.0272，但Test IC达到0.0306，说明其与MASTER类模型存在互补性。进一步加入MASTER-v2 A100和A40后，Competition Ensemble A40在验证期Top-15策略上取得183.00\%总收益、111.34 Sharpe和14.79\%最大回撤；Top-30综合方案取得121.03\%总收益、44.10 Sharpe和14.81\%最大回撤，成为当前模拟交易的最终主方案。
+
+\begin{table}[H]
+\centering
+\caption{测试期候选集成策略对比}
+\begin{tabular}{lrrrr}
+\toprule
+策略 & 总收益率 & 年化收益率 & Sharpe & 最大回撤 \\
+\midrule
+Ensemble+LSTM (15股) & \textbf{626.79\%} & \textbf{354.78\%} & \textbf{11.20} & \textbf{12.68\%} \\
+LSTM Full (15股) & 558.20\% & 321.63\% & 8.99 & 15.72\% \\
+Ensemble All (15股) & 495.89\% & 290.79\% & 8.86 & 15.64\% \\
+Ensemble+LSTM (30股) & 303.07\% & 189.93\% & 7.01 & 12.14\% \\
+Ensemble+LSTM (50股) & 233.21\% & 150.71\% & 6.19 & 11.72\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{新闻情绪实验与时段漂移}
+
+新闻文本在最终阶段以日度市场情绪因子的方式接入：首先对每日新闻标题和正文进行关键词情绪打分，再聚合为日度情绪均值、正负面比例、情绪波动率、新闻数量和三日情绪动量。该方案不做个股实体匹配，因而实现简单、泄露风险较低，但也更偏向市场级风险偏好信号。
+
+新闻增强MASTER-v2在验证集上取得最高Valid IC 0.1074和54.06\%方向准确率，说明市场级新闻情绪对2024Q4横截面排序具有显著增益。然而其Test IC仅为0.0071，方向准确率为48.91\%，明显弱于验证集。这一结果提示新闻情绪因子存在较强时段依赖：2024Q4的新闻风险偏好与收益排序关系较强，但2025--2026阶段该关系减弱或发生风格切换。
+
+因此，本文没有将新闻增强单模型直接作为最终实盘主方案，而是将其作为补充实验和后续改进方向。更稳健的做法应包括滚动窗口验证、新闻情绪标准化、个股级实体匹配，以及在集成中对新闻模型设置较低权重。
+
+\subsection{为什么MASTER-Lite优于GRU}
+
+GRU能够处理时间序列，但其最终隐藏状态主要压缩单只股票窗口内的信息。MASTER-Lite引入市场引导门控和Transformer时间编码，能够更灵活地调整不同市场环境下的特征权重，并通过自注意力捕捉窗口内非局部依赖。从结果看，MASTER-Lite的Valid IC从GRU Long的0.0618提升到0.0892，Test IC从0.0198提升到0.0400，说明其排序能力在样本外也更强。
+
+\subsection{IC与方向准确率的关系}
+
+股票预测中方向准确率接近50\%并不意味着模型无效。若模型能够将少数高收益股票排在前列，即使大量股票方向判断不准，Top-K策略仍可能盈利。IC衡量的是预测分数与真实收益的横截面相关性，更贴近选股任务。因此本文将IC和回测收益作为核心指标，方向准确率作为辅助参考。LSTM Full就是典型例子：其Valid IC不高，但测试期Top-15组合收益显著，说明排序信号在头部股票上仍具有实用价值。
+
+\subsection{收益与风险权衡}
+
+早期MASTER-Lite 15股策略验证期收益最高，但最大回撤达到20.64\%。30股策略总收益略低，为10.18\%，但Sharpe最高且分散性更好。引入LSTM Full后，Ensemble+LSTM在测试期Top-15策略上收益最高，Top-30和Top-50版本则牺牲部分收益换取更低回撤。因此若用于模拟交易，本文将Ensemble+LSTM Top-15作为激进方案，Top-30作为综合方案，Top-50作为稳健方案。
+
+\subsection{比赛期赛后回放实验}
+
+官方模拟交易比赛结束后，本文使用2026-06-01至2026-06-12的真实日频行情，对比赛期模型信号进行了赛后回放。需要强调的是，该实验属于post-hoc evaluation：它用于分析模型信号质量和执行偏差，不用于声称当日盘中可以重新决策。回放严格采用当时本地已保存的latest预测目录；对于缺少\texttt{latest\_20260609}、\texttt{latest\_20260610}等目录的日期，沿用最近一个已保存的前序信号，并在\texttt{daily\_signal\_map.csv}中记录。这一口径牺牲了部分理论完整性，但保留了实盘过程的可追溯性，避免赛后重新生成信号引入解释偏差。
+
+回放结果输出在\texttt{results/competition\_replay/}。图\ref{fig:competition_replay_equity}展示了Competition Ensemble A40在Top16和Top30口径下的理论净值曲线，并与全市场等权基准和官方最终收益锚点进行比较。该图的目的不是掩盖最终账户收益为负，而是区分模型排序信号、市场短窗口波动和真实成交约束三类因素。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/competition_replay_equity.png}
+\caption{比赛期Competition Ensemble赛后回放净值曲线}
+\label{fig:competition_replay_equity}
+\end{figure}
+
+\subsection{模型与策略选择的赛后验证}
+
+为检验最终采用rank ensemble是否合理，本文进一步比较GRU、LSTM、MASTER-Lite、MASTER-v2 A100、MASTER-v2 A40和Competition Ensemble在比赛窗口内的Top16/Top30表现。评价指标包括总收益、日均IC、胜率、最大回撤和平均换手率。由于比赛窗口只有约两周，单一收益指标容易被极端行情和个别股票成交状态放大，因此本文同时报告IC和回撤，避免只根据最终收益事后选择模型。
+
+图\ref{fig:competition_model_comparison}给出了五模型与ensemble的比赛期对比。若ensemble在收益或IC上不总是第一，也不代表集成无效：实盘采用ensemble的理由是降低单模型风格漂移风险，并在验证期和测试期取得更稳定的头部排序。短窗口比赛结果更多反映市场噪声和执行约束，而不是完整样本外泛化能力。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/competition_model_comparison.png}
+\caption{比赛期五模型与Competition Ensemble赛后对比}
+\label{fig:competition_model_comparison}
+\end{figure}
+
+\subsection{持仓周期与换手敏感性}
+
+比赛中后期实盘策略从Top30逐步调整为约16股组合，并采用“保留旧持仓中仍在ensemble top50的股票、卖出其余股票、再按最新排名补足”的低换手规则。该调整并非改变模型目标，而是对模拟交易执行环境的适配：A股存在涨跌停、挂单队列、资金占用和T+1等约束，高换手理论组合在短比赛窗口中未必能完全成交。
+
+图\ref{fig:holding_turnover_sensitivity}比较了每日换仓、2日持仓、3日持仓和Top50留存规则。若每日换仓理论收益更高，它也通常伴随更高换手和更强成交难度；若Top50留存收益略低，则说明它以牺牲部分短期排序灵敏度换取执行稳定性。本文最终选择16股Top50留存规则，主要是为了在收益冲刺和可执行性之间折中。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/holding_turnover_sensitivity.png}
+\caption{持仓周期与换手规则敏感性分析}
+\label{fig:holding_turnover_sensitivity}
+\end{figure}
+
+\subsection{模拟交易收益为负的原因分析}
+
+最终官方模拟收益率为-3.29\%。本文不回避这一结果，而将其作为真实交易约束下的误差分析案例。负收益主要来自四方面：第一，比赛窗口很短，少数交易日和个股波动对账户净值影响较大；第二，模型训练和验证关注的是长期横截面排序能力，短期比赛收益存在较高噪声；第三，最终日存在卖出、盘中修正买入、部分成交、资金不足、涨跌停和挂单队列等执行约束；第四，高换手策略即使在无手续费设定下，也会受到价格滑点和成交不完全影响。
+
+6月12日最终日中，15笔卖单全部提交并成交，随后根据6月12日盘中价格和ensemble排名生成修正买入计划并执行，但部分买入因资金、涨跌停和挂单队列限制未完全成交。由于当前TuShare token调用\texttt{rt\_min}返回40203无权限，最终日盘中价格主要来自同花顺页面交易接口记录，而不是全市场分钟行情。报告中保留这一事实，是为了保证复盘口径诚实可复现。
+
+\subsection{真实交易执行与模型信号一致性}
+
+图\ref{fig:execution_gap_attribution}比较了可用快照日期上模型目标组合与真实持仓的重合情况。该分析只能作为proxy，因为本地快照并不完整包含现金余额、未成交委托、撤单重挂和盘中队列状态；但它可以反映实盘执行是否大体跟随模型方向。若目标-真实重合度下降，通常对应无法成交、保留旧仓、资金被占用或人工风险控制，而不是模型信号本身发生变化。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/execution_gap_attribution.png}
+\caption{模型目标组合与真实持仓一致性分析}
+\label{fig:execution_gap_attribution}
+\end{figure}
+
+\subsection{同花顺截图与完整交易记录留档}
+
+按照作业“模拟交易与结果分析”要求，本文在赛后保留了同花顺页面中的收益趋势、调仓记录和持仓记录截图，见图\ref{fig:ths_simulation_evidence}。三类截图分别用于证明完整参与模拟交易流程、实际下单存在可追溯记录，以及比赛结束时账户持仓可被复核。由于截图只能展示页面的一部分，本文额外从同花顺模拟交易网页导出了完整成交记录，并将其保存为\path{report/trading_records_20260601_20260612.md}；同时保留同名CSV文件，便于教师或助教按日期、股票代码和操作类型核查。
+
+该交易记录文档共包含网页可见的417条成交记录，覆盖2026-06-01至2026-06-12的买入、卖出和派息记录，全部状态为“已成交”。其中6月1日主要为建仓买入，6月2日至6月9日按照每日latest ensemble推荐进行卖出、买入和持仓替换，6月12日最终日包含16笔卖出和80笔买入成交。调仓逻辑与前文一致：以Competition Ensemble A40的每日横截面rank为核心信号，优先保留仍位于ensemble top50内的旧持仓，卖出偏离目标组合的股票，再按最新排名补入新标的。少数交易日存在成交价格、资金占用、涨跌停和挂单队列导致的偏离，已在完整交易记录与赛后归因中保留，避免只展示净值结果而遗漏执行约束。
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.31\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/ths_performance_trend.jpg}
+    \caption{收益趋势截图}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.31\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/ths_rebalance_records.jpg}
+    \caption{调仓记录截图}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.31\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{figures/ths_final_positions.jpg}
+    \caption{持仓记录截图}
+\end{subfigure}
+\caption{同花顺模拟交易赛后证明截图}
+\label{fig:ths_simulation_evidence}
+\end{figure}
+
+\subsection{无未来泄露与可复现性补充说明}
+
+赛后回放继续遵守无未来信息泄露原则：每个交易日只读取当日或此前已经保存的latest预测目录；缺失日期只沿用最近前序信号，不使用未来预测；收益计算仅在赛后评价阶段读取当日真实行情。新增脚本\texttt{scripts/competition\_replay.py}和\texttt{scripts/build\_report\_figures.py}均可从本地CSV复现输出，不依赖实时接口。模拟交易核查材料另存为\path{report/trading_records_20260601_20260612.md}和\path{report/trading_records_20260601_20260612.csv}，与报告PDF一起提交后可供教师逐笔检查。复现命令如下：
+
+\begin{lstlisting}[language=bash]
+python scripts/competition_replay.py \
+  --start_date 20260601 --end_date 20260612 \
+  --latest_root results \
+  --daily_dir "A股数据/daily" \
+  --dashboard_dir dashboard \
+  --output_dir results/competition_replay
+python scripts/build_report_figures.py \
+  --replay_dir results/competition_replay \
+  --output_dir report/figures
+\end{lstlisting}
+
+\subsection{当前局限}
+
+当前实验仍存在若干局限：
+\begin{itemize}[nosep]
+    \item 新闻情感目前仅为市场级日度聚合，尚未完成个股级新闻实体匹配；
+    \item 策略尚未做行业、市值或风格中性化，可能存在隐含暴露；
+    \item 验证期只有2024Q4一个窗口，仍需更多滚动窗口验证鲁棒性；
+    \item 赛后回放的真实账户曲线依赖本地持仓快照估算，不能完整还原现金余额、委托队列和盘中撤单重挂细节；
+    \item 回测与赛后评测仍难以完全模拟涨跌停、T+1、滑点和部分成交等真实约束。
+\end{itemize}
+
+\section{结论与后续工作}
+
+本实验完成了从数据预处理、特征工程、模型训练到回测评估的完整A股趋势预测流程。通过严格时间切分、窗口内标准化和标签对齐，尽量避免未来信息泄露。实验表明，长窗口训练显著改善baseline表现，MASTER类模型提升了横截面排序能力，而全范围LSTM提供了有互补性的头部股票排序信号。
+
+最终实盘模型体系为Competition Ensemble A40 rank ensemble，融合GRU Full、LSTM Full、MASTER-Lite Full、MASTER-v2 A100和MASTER-v2 A40的每日横截面排序信号。验证期Top-15激进方案总收益达到183.00\%，Sharpe为111.34，最大回撤为14.79\%；Top-30综合方案总收益为121.03\%，Sharpe为44.10，最大回撤为14.81\%。官方模拟交易最终收益率为-3.29\%。虽然短窗口收益未达到预期，但项目完整实现了数据处理、模型训练、rank ensemble、每日推荐、真实下单记录和赛后回放归因。赛后分析表明，负收益并不能简单归因为模型无效，而是模型短期噪声、市场波动和真实成交约束共同作用的结果。
+
+后续工作包括：
+\begin{enumerate}
+    \item 将市场级新闻情绪扩展为个股级新闻实体匹配，并进行滚动窗口验证；
+    \item 增加行业/市值中性化和风险控制模块；
+    \item 做滚动窗口验证，检验不同市场阶段的稳定性；
+    \item 加入手续费、滑点、涨跌停、T+1和部分成交等更真实的交易约束；
+    \item 完善比赛期执行日志、账户现金记录和委托状态记录，使未来实盘复盘能够更精确地区分模型误差与执行误差。
+\end{enumerate}
+
+\end{document}

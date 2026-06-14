@@ -1,0 +1,51 @@
+# Full-range LSTM baseline: train 2016-2024Q3, validate 2024Q4, test 2025-2026.
+project:
+  name: "FDL2026-StockForecaster"
+  seed: 42
+  device: "cuda"
+
+paths:
+  cache_dir: "data/cache"
+  checkpoint_dir: "checkpoints/lstm_full_2016_2024q3"
+  log_dir: "logs"
+  result_dir: "results/lstm_full_2016_2024q3"
+
+data:
+  feature_file: "data/cache/features.parquet"
+  window_size: 20
+  label_horizon: 1
+  train_start: "20160101"
+  train_end: "20240930"
+  valid_start: "20241001"
+  valid_end: "20241231"
+  test_start: "20250101"
+  test_end: "20260522"
+
+model:
+  name: "lstm"
+  lstm:
+    hidden_size: 128
+    num_layers: 2
+    bidirectional: false
+
+training:
+  batch_size: 4096
+  num_workers: 0
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-5
+  num_epochs: 8
+  gradient_clip: 1.0
+  log_interval: 50
+  use_amp: true
+  loss:
+    mse_weight: 0.5
+    ic_weight: 0.3
+    rank_weight: 0.2
+
+backtest:
+  initial_capital: 1000000
+  n_stocks: 50
+  k_turnover: 5
+  commission: 0.0
+  slippage: 0.0
+  risk_free_rate: 0.03

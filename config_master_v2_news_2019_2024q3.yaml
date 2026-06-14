@@ -1,0 +1,36 @@
+paths:
+  checkpoint_dir: checkpoints/master_v2_news_2019_2024q3
+  log_dir: logs
+
+data:
+  feature_file: data/cache/features_with_news.parquet
+  window_size: 60
+  train_start: '20190101'
+  train_end: '20240930'
+  valid_start: '20241001'
+  valid_end: '20241231'
+  test_start: '20250101'
+  test_end: '20260522'
+
+model:
+  name: master_lite
+  d_market: 10
+  d_model: 512
+  nhead: 8
+  num_layers: 4
+  d_news: 64
+  dropout: 0.1
+
+training:
+  batch_size: 4096
+  learning_rate: 0.0001
+  weight_decay: 0.00001
+  num_epochs: 8
+  gradient_clip: 1.0
+  num_workers: 0
+  log_interval: 50
+  use_amp: true
+  loss:
+    mse_weight: 0.2
+    ic_weight: 0.4
+    rank_weight: 0.4

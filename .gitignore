@@ -1,0 +1,49 @@
+# Python/cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Environments
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Secrets/local agent state
+.mcp.json
+.claude/
+.codex/
+.agents/
+*.local.json
+
+# Data, model weights, and bulky generated artifacts
+A股数据/
+data/cache/
+checkpoints/
+logs/
+tmp_smoke/
+*.pth
+*.pt
+*.ckpt
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

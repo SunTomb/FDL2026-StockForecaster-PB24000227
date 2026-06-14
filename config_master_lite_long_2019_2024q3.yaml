@@ -1,0 +1,54 @@
+# Long-window MASTER-Lite run: train 2019-2024Q3, validate 2024Q4, test 2025-2026.
+project:
+  name: "FDL2026-StockForecaster"
+  seed: 42
+  device: "cuda"
+
+paths:
+  cache_dir: "data/cache"
+  checkpoint_dir: "checkpoints/master_lite_long_2019_2024q3"
+  log_dir: "logs"
+  result_dir: "results/master_lite_long_2019_2024q3"
+
+data:
+  feature_file: "data/cache/features.parquet"
+  window_size: 20
+  label_horizon: 1
+  train_start: "20190101"
+  train_end: "20240930"
+  valid_start: "20241001"
+  valid_end: "20241231"
+  test_start: "20250101"
+  test_end: "20260522"
+
+model:
+  name: "master_lite"
+  d_model: 128
+  nhead: 8
+  num_layers: 2
+  d_market: 10
+  d_news: 64
+  dropout: 0.1
+  use_cross_sectional: false
+
+training:
+  batch_size: 2048
+  num_workers: 8
+  learning_rate: 1.0e-4
+  weight_decay: 1.0e-5
+  num_epochs: 10
+  gradient_clip: 1.0
+  log_interval: 50
+  use_amp: true
+  loss:
+    mse_weight: 0.5
+    ic_weight: 0.3
+    rank_weight: 0.2
+
+backtest:
+  initial_capital: 1000000
+  n_stocks: 50
+  k_turnover: 5
+  commission: 0.0
+  slippage: 0.0
+  risk_free_rate: 0.03

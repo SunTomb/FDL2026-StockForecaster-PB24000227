@@ -1,0 +1,30 @@
+# FDL2026 Python Dependencies
+# Install: pip install -r requirements.txt
+
+# Core
+torch>=2.0.0
+torchvision>=0.15.0
+
+# Data Processing
+pandas>=2.0.0
+numpy>=1.24.0
+pyarrow>=12.0.0
+
+# NLP (News Sentiment)
+transformers>=4.30.0
+
+# Visualization
+matplotlib>=3.7.0
+seaborn>=0.12.0
+plotly>=5.14.0
+
+# Training Utils
+tensorboard>=2.13.0
+tqdm>=4.65.0
+pyyaml>=6.0
+
+# ML Utils
+scikit-learn>=1.2.0
+
+# Optional: Technical Analysis (fallback if manual impl has issues)
+# ta>=0.10.0
